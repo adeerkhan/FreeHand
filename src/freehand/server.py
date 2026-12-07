@@ -6,8 +6,9 @@ the same sessions the terminal interface uses (control.py runs them), with one s
 
 Whoever can call this API can run commands as you, so three things keep it to the person who started it:
 - it listens on 127.0.0.1 only;
-- every request needs the token made at startup. The address `freehand web` opens carries it once; the page then
-  holds it in a cookie that other sites cannot send (SameSite=Strict) or read (HttpOnly);
+- every request needs the token made at startup. The address `freehand web` opens carries it once; the page keeps
+  it in this origin's storage, sends it with each request, and stops using the address, so another local web
+  service cannot read it from a cookie;
 - the Host header must be this server's own, so a foreign name that was pointed at 127.0.0.1 (DNS rebinding) is
   refused, and a request that changes something must come from this server's own page (Origin).
 """
@@ -59,9 +60,6 @@ def themed(page: bytes) -> bytes:
     return page.replace(b'<html lang="en">', b'<html lang="en" data-theme="' + theme.encode() + b'">', 1)
 
 
-# Browsers keep cookies per host, not per port: each server names its own, or a second `freehand web` (or the desktop
-# app beside the command line) would sign the first one's pages out.
-COOKIE = "freehand_token_{port}"
 PING_S = 15.0                  # a comment line this often keeps an idle event stream open through proxies and sleeps
 BODY_MAX = 64_000_000          # a message may carry a few images
 IMAGE_MAX = 4_000_000          # what the terminal interface accepts for one image
@@ -741,14 +739,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---- who is asking -------------------------------------------------------------------------------------------- #
-    def cookie(self) -> str:
-        return COOKIE.format(port=self.server.server_address[1])
-
     def own_origin(self) -> set[str]:
         port = self.server.server_address[1]
         return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
 
-    def allowed(self, changing: bool) -> bool:
+    def allowed(self, changing: bool, query: dict[str, str] | None = None) -> bool:
         if f"http://{self.headers.get('Host', '')}" not in self.own_origin():
             return False
         origin = self.headers.get("Origin")
@@ -757,10 +752,8 @@ class Handler(BaseHTTPRequestHandler):
         if changing and (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
             return False                              # a plain form posted from another page cannot be JSON
         given = ""
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == self.cookie():
-                given = value
+        if not changing and query:
+            given = str(query.get("token") or "")     # EventSource and image URLs cannot carry an Authorization header
         bearer = self.headers.get("Authorization") or ""
         if bearer.startswith("Bearer "):
             given = bearer[7:]
@@ -807,18 +800,13 @@ class Handler(BaseHTTPRequestHandler):
         self.hub.active = time.time()
         url = urllib.parse.urlsplit(self.path)
         query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-        if url.path == "/" and "token" in query:      # the address `freehand web` opened: keep the token, drop it
-            ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
-            ok = ok and f"http://{self.headers.get('Host', '')}" in self.own_origin()
-            cookie = f"{self.cookie()}={self.hub.token}; HttpOnly; SameSite=Strict; Path=/"
-            self.reply(303 if ok else 403, b"" if ok else b"This link is not valid for the running server.\n",
-                       "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": cookie} if ok else None)
-            return
-        if not self.allowed(changing=False):
-            self.reply(403, b"Open Freehand with the address `freehand web` printed; this one carries no sign-in.\n",
-                       "text/plain; charset=utf-8")
-            return
         if url.path in STATIC:
+            if url.path == "/" and "token" in query:
+                ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
+                ok = ok and f"http://{self.headers.get('Host', '')}" in self.own_origin()
+                if not ok:
+                    self.reply(403, b"This link is not valid for the running server.\n", "text/plain; charset=utf-8")
+                    return
             data, kind = STATIC[url.path]
             if url.path == "/":
                 data = themed(data)
@@ -828,6 +816,10 @@ class Handler(BaseHTTPRequestHandler):
                                            "https://www.google.com https://*.gstatic.com; "
                                            "frame-src 'self' blob: http://localhost:* http://127.0.0.1:*; "
                                            "frame-ancestors 'none'"})
+            return
+        if not self.allowed(changing=False, query=query):
+            self.reply(403, b"Open Freehand with the address `freehand web` printed; this one carries no sign-in.\n",
+                       "text/plain; charset=utf-8")
             return
         try:
             self.get(url.path, query)

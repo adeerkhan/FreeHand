@@ -213,9 +213,15 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
         html = page.read().decode()
-        assert page.url == client.base + "/" and "<title>Freehand</title>" in html
+        assert "<title>Freehand</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]
-    with opener.open(client.base + "/api/state", timeout=20) as resp:                   # now by the cookie alone
+        assert "Set-Cookie" not in page.headers
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        opener.open(client.base + "/api/state", timeout=20)                             # a cookie is not auth
+    assert refused.value.code == 403
+    request = urllib.request.Request(client.base + "/api/state",
+                                     headers={"Authorization": f"Bearer {client.hub.token}"})
+    with urllib.request.urlopen(request, timeout=20) as resp:
         assert json.loads(resp.read())["version"]
     for name in ("/app.js", "/app.css"):
         with opener.open(client.base + name, timeout=20) as resp:
@@ -225,18 +231,23 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     assert bad.value.code == 403
 
 
-def test_two_servers_on_one_machine_keep_their_pages_signed_in(tmp_path):
-    # A browser sends a cookie for 127.0.0.1 to every port, so with one name for all, opening the second server's
-    # address signed the first one's pages out ("did not come from Freehand's own page").
+def test_two_servers_keep_their_tokens_separate(tmp_path):
     first, second = Client(tmp_path / "one"), Client(tmp_path / "two")
     try:
-        jar = urllib.request.HTTPCookieProcessor()
-        opener = urllib.request.build_opener(jar)
         for c in (first, second):
-            opener.open(f"{c.base}/?token={c.hub.token}", timeout=20).read()
+            with urllib.request.urlopen(f"{c.base}/?token={c.hub.token}", timeout=20) as page:
+                assert page.status == 200
+                assert "Set-Cookie" not in page.headers
         for c in (first, second):
-            with opener.open(c.base + "/api/state", timeout=20) as resp:
-                assert resp.status == 200
+            request = urllib.request.Request(c.base + "/api/state",
+                                             headers={"Authorization": f"Bearer {c.hub.token}"})
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                assert json.loads(resp.read())["version"]
+        request = urllib.request.Request(second.base + "/api/state",
+                                         headers={"Authorization": f"Bearer {first.hub.token}"})
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(request, timeout=20)
+        assert refused.value.code == 403
     finally:
         first.close()
         second.close()
@@ -260,7 +271,10 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
             assert name in html
             with opener.open(started["url"].split("/?")[0] + "/" + name, timeout=20) as asset:   # each one is served
                 assert asset.status == 200 and asset.read()
-        with opener.open(started["url"].split("/?")[0] + "/api/state", timeout=20) as resp:
+        token = urllib.parse.parse_qs(urllib.parse.urlsplit(started["url"]).query)["token"][0]
+        request = urllib.request.Request(started["url"].split("/?")[0] + "/api/state",
+                                         headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=20) as resp:
             assert json.loads(resp.read())["cwd"] == str(tmp_path.resolve())
         proc.send_signal(signal.SIGINT)
         assert proc.wait(20) == 0
