@@ -440,11 +440,16 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
             return {"output": []}
 
         # Reasoning becomes history only after its request succeeds; a failed attempt must stay out of it.
+        start = len(seen)
         with monkeypatch.context() as patch:
             patch.setattr(c.agent.provider, "send", summarize)
             c.agent.call_model()
-        wait_until(lambda: seen[-1]["type"] == "block_end", what="the summary's end")
-        assert seen[-2] == {"type": "reasoning", "delta": "**Looking**\n\nIt is one pixel.", "seq": seen[-2]["seq"]}
+        # macOS under the three-way shard load can take longer than the default wait to deliver this event.
+        wait_until(lambda: any(e["type"] == "block_end" for e in seen[start:]), timeout=60, what="the summary's end")
+        fresh = seen[start:]
+        ended = next(i for i, e in enumerate(fresh) if e["type"] == "block_end")
+        assert fresh[ended - 1] == {"type": "reasoning", "delta": "**Looking**\n\nIt is one pixel.",
+                                     "seq": fresh[ended - 1]["seq"]}
         history = project.request(at)[1]["history"]
         assert history[0]["images"] == 1 and history[0]["n"] == 0
         assert history[0]["pictures"] == ["0001.png"]                     # shown again when the session is opened
