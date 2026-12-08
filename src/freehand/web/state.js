@@ -52,7 +52,7 @@
       try {
         const body = JSON.stringify({ changes, client, seq: sent });
         const response = await fetch("/api/workbench/state", { method: "POST",
-          headers: { "Content-Type": "application/json", ...(window.freehandAuthHeaders?.() || {}) }, body,
+          headers: { "Content-Type": "application/json", ...window.freehandAuthHeaders() }, body,
           signal: abort.signal,
           // keepalive has a shared byte quota, not a JavaScript character limit (notably for Chinese drafts).
           keepalive: leaving === true && new Blob([body]).size < 50000 });

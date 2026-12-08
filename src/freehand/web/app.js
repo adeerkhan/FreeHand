@@ -89,7 +89,7 @@ const view = {
   label: "", workDescription: "", filter: "",
   editing: null, popupItems: [], popupAt: 0, popupPick: null, drawer: null,
   userMessages: new Set(), sending: false, diag: [], sent: [], files: [], commands: [], projectsShown: 0,
-  busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(),
+  busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(), assetTicket: "",
 };
 // What only this browser needs to remember (which projects are folded): gone in a private window, and that is fine.
 const recall = (key, fallback) => {
@@ -114,7 +114,7 @@ const readResponse = async (response) => {
 };
 
 async function api(path, body) {
-  const headers = { ...(window.freehandAuthHeaders?.() || {}) };
+  const headers = { ...window.freehandAuthHeaders() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const options = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   let response;
@@ -129,7 +129,19 @@ const GONE = "Freehand's server cannot be reached. Is `freehand web` still runni
 const STALE = "This page is from a server that has since restarted. Open the address `freehand web` printed "
   + "(running it again prints it); what you typed is kept.";
 const at = (path) => `/api/sessions/${view.session}/${path}`;
-const authURL = (path) => window.freehandAuthURL?.(path) || path;
+const withTicket = (path, ticket) => `${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
+const authURL = (path) => {
+  if (!view.assetTicket) throw new Error("This conversation has no asset ticket; reopen it.");
+  return withTicket(path, view.assetTicket);
+};
+const exportSession = async (id, format = "") => {
+  try {
+    const { ticket } = await api(`/api/ticket?scope=${encodeURIComponent(`/api/sessions/${id}/`)}`);
+    location.href = withTicket(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`, ticket);
+  } catch (err) {
+    notice(err.message);
+  }
+};
 const locationBody = () => view.cwd === null ? { project: null } : { cwd: view.cwd };
 const withCwd = (path) => view.cwd === undefined ? path
   : `${path}${path.includes("?") ? "&" : "?"}${view.cwd === null ? "no_project=1"
@@ -141,7 +153,7 @@ const fetchConnectionModels = async (id) => {
   let response;
   try {
     response = await fetch(withCwd(`/api/models?connection=${encodeURIComponent(id)}`),
-                           { headers: window.freehandAuthHeaders?.() || {} });
+                           { headers: window.freehandAuthHeaders() });
   } catch {
     throw Object.assign(new Error(GONE), { code: "gone" });
   }
@@ -3094,8 +3106,8 @@ function sessionMenu(id, title, flags = {}, anchor = $("more"), extra = []) {
     [flags.archived ? "Unarchive" : "Archive", () => flagSession(id, "archived", !flags.archived)],
     [extra.length ? "More actions…" : "Export…", () => popMenu(anchor, [
       ...extra,
-      ["Export as a web page", () => { location.href = authURL(`/api/sessions/${id}/export`); }],
-      ["Export as Markdown", () => { location.href = authURL(`/api/sessions/${id}/export?format=md`); }],
+      ["Export as a web page", () => { void exportSession(id); }],
+      ["Export as Markdown", () => { void exportSession(id, "md"); }],
     ])],
     "-",
     ["Delete", () => deleteSession(id, title), "danger"],
@@ -3420,6 +3432,8 @@ async function openSession(id, carry = false) {
     throw err;
   }
   if (!current()) return false;
+  if (!data.asset_ticket) throw new Error("This page is from a server that does not issue session tickets; reload it.");
+  view.assetTicket = String(data.asset_ticket);
   if (view.session !== id) {
     closeDrawer();
     if (carry) {
@@ -3456,8 +3470,7 @@ async function openSession(id, carry = false) {
   if (!current()) return false;
   refreshChanged();
   await new Promise((resolve) => {                // the stream is listening before anything is sent to the session
-    const stream = new EventSource(window.freehandAuthURL?.(`/api/sessions/${id}/events`)
-                                  || `/api/sessions/${id}/events`);
+    const stream = new EventSource(authURL(`/api/sessions/${id}/events`));
     view.stream = stream;
     const ready = () => {
       if (sessionReady === ready) sessionReady = null;
@@ -3848,7 +3861,7 @@ async function attachStored(names) {
   for (const read of reads) {
     try {
       const response = await fetch(`/api/sessions/${sid}/images/${read.name}`,
-                                   { headers: window.freehandAuthHeaders?.() || {} });
+                                   { headers: window.freehandAuthHeaders() });
       if (!response.ok) throw new Error("This image could not be read back");
       const blob = await response.blob();
       const data = await new Promise((resolve, reject) => {
@@ -3934,7 +3947,7 @@ function waitingNode(entry) {
       const images = await Promise.all((entry.images || []).map(async (image) => {
         if (image.data) return image;
         const response = await fetch(`/api/sessions/${sid}/queued-images/${image.picture}`,
-                                     { headers: window.freehandAuthHeaders?.() || {} });
+                                     { headers: window.freehandAuthHeaders() });
         if (!response.ok) throw new Error("This image could not be read back");
         const blob = await response.blob();
         const url = await new Promise((resolve, reject) => {
@@ -4085,7 +4098,7 @@ const COMMANDS = [
   ["/rename", "give this session a title",
    () => (view.session ? renameSession(view.session, view.state.title) : toast("there is no session yet"))],
   ["/export", "save this session as a web page",
-   () => (view.session ? (location.href = authURL(at("export"))) : toast("there is no session yet"))],
+   () => (view.session ? void exportSession(view.session) : toast("there is no session yet"))],
   ["/copy", "copy the model's last reply", () => copyLast()],
   ["/pin", "pin this session to the top of its project, or unpin it",
    () => (view.session ? flagSession(view.session, "pinned", !view.state.pinned) : toast("there is no session yet"))],

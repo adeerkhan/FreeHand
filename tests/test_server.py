@@ -231,6 +231,33 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     assert bad.value.code == 403
 
 
+def test_model_icons_are_public_but_static_files_still_check_the_host(client):
+    with urllib.request.urlopen(f"{client.base}/api/model-icons/anthropic.svg", timeout=20) as icon:
+        assert icon.status == 200 and icon.read()
+    with urllib.request.urlopen(client.base + "/app.js", timeout=20) as app:
+        assert app.status == 200
+    for path in ("/api/model-icons/anthropic.svg", "/app.js"):
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(client.base + path,
+                                                          headers={"Host": "evil.example:80"}), timeout=20)
+        assert refused.value.code == 403
+
+
+def test_a_short_lived_ticket_authorizes_one_session_path(client):
+    session.set_trust(client.hub.cwd, True)
+    status, made = client.request("/api/sessions", {})
+    assert status == 200
+    sid = made["id"]
+    status, data = client.request(f"/api/sessions/{sid}")
+    assert status == 200
+    ticket = data["asset_ticket"]
+    with urllib.request.urlopen(f"{client.base}/api/sessions/{sid}/context?ticket={ticket}", timeout=20) as resp:
+        assert resp.status == 200
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(f"{client.base}/api/state?ticket={ticket}", timeout=20)
+    assert refused.value.code == 403
+
+
 def test_two_servers_keep_their_tokens_separate(tmp_path):
     first, second = Client(tmp_path / "one"), Client(tmp_path / "two")
     try:

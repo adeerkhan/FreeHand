@@ -1,6 +1,7 @@
 // The one-time address token, kept for this origin only. Cookies are host-scoped, not port-scoped, so another
 // service on this machine would receive one; the token must never become ambient. The page strips it from the
-// address and sends it in an Authorization header, or a query parameter where an <img> or EventSource cannot.
+// address and sends it in an Authorization header. URLs a browser loads itself (images, PDFs, EventSource, the UI
+// bootstrap) get a short-lived path-scoped ticket, never the session token.
 (() => {
   "use strict";
   const KEY = "freehandAuthToken";
@@ -17,12 +18,19 @@
     history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const token = given || stored();
-  window.freehandToken = token;
-  window.freehandAuthHeaders = () => token ? { Authorization: `Bearer ${token}` } : {};
-  window.freehandAuthURL = (path) => token
-    ? `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : path;
-  // Load the saved UI state before state.js runs, with the same blocking-script order it had before.
+  window.freehandAuthHeaders = () => ({ Authorization: `Bearer ${token}` });
+  // state.js needs the saved UI state before app.js reads it. One blocking local ticket request keeps that order
+  // and avoids putting the session token in the script URL.
   if (token) {
-    document.write(`<script src="/api/workbench/bootstrap.js?token=${encodeURIComponent(token)}"><\/script>`);
+    try {
+      const request = new XMLHttpRequest();
+      request.open("GET", "/api/ticket?scope=" + encodeURIComponent("/api/workbench/bootstrap.js"), false);
+      request.setRequestHeader("Authorization", `Bearer ${token}`);
+      request.send();
+      const ticket = request.status === 200 ? (JSON.parse(request.responseText || "{}").ticket || "") : "";
+      if (ticket) {
+        document.write(`<script src="/api/workbench/bootstrap.js?ticket=${encodeURIComponent(ticket)}"><\/script>`);
+      }
+    } catch { /* the page still works without recovered UI state */ }
   }
 })();
