@@ -136,11 +136,42 @@ const authURL = (path) => {
 };
 const exportSession = async (id, format = "") => {
   try {
-    const { ticket } = await api(`/api/ticket?scope=${encodeURIComponent(`/api/sessions/${id}/`)}`);
-    location.href = withTicket(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`, ticket);
+    const blob = await fetchBlob(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`);
+    saveBlob(blob, `freehand-${id}.${format || "html"}`);
   } catch (err) {
     notice(err.message);
   }
+};
+const downloadFile = async (sid, path, name) => {
+  try {
+    saveBlob(await fetchBlob(`/api/sessions/${sid}/download?path=${encodeURIComponent(path)}`), name);
+  } catch (err) {
+    notice(err.message);
+  }
+};
+const fetchBlob = async (path) => {
+  let response;
+  try {
+    response = await fetch(path, { headers: window.freehandAuthHeaders() });
+  } catch {
+    throw Object.assign(new Error(GONE), { code: "gone" });
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || `The server answered ${response.status}.`), data,
+                          { httpStatus: response.status });
+  }
+  return response.blob();
+};
+const saveBlob = (blob, name) => {
+  const url = URL.createObjectURL(blob);
+  const a = el("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 };
 const locationBody = () => view.cwd === null ? { project: null } : { cwd: view.cwd };
 const withCwd = (path) => view.cwd === undefined ? path
@@ -1242,14 +1273,7 @@ async function fileMenu(anchor, sid, path, extra = []) {
       [info.reveal_label, () => fileAction(sid, path, "reveal")],
       ...extra,
       "-",
-      ["Download", () => {
-        const a = el("a");
-        a.href = authURL(`/api/sessions/${sid}/download?path=${encodeURIComponent(path)}`);
-        a.download = info.name;
-        document.body.append(a);
-        a.click();
-        a.remove();
-      }],
+      ["Download", () => { void downloadFile(sid, path, info.name); }],
       ["Copy path", () => copy(info.path, "file path copied")],
     ]);
   } catch (err) { toast(err.message); }
@@ -2153,9 +2177,9 @@ function drawFilePreview() {
         actions.append(open);
       }
       if (tab.info) {
-        const download = el("a", "btn", "Download");
-        download.href = authURL(`/api/sessions/${tab.sid}/download?path=${encodeURIComponent(tab.path)}`);
-        download.download = tab.info.name;
+        const download = el("button", "btn", "Download");
+        download.type = "button";
+        download.addEventListener("click", () => { void downloadFile(tab.sid, tab.path, tab.info.name); });
         actions.append(download);
       }
       empty.append(actions);
