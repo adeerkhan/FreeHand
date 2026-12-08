@@ -213,6 +213,23 @@ def chrome_page(chrome_binary):
         page.close()
 
 
+def test_an_asset_ticket_is_renewed_before_it_expires(tmp_path, isolated_home, chrome_page, monkeypatch):
+    monkeypatch.setattr(server, "TICKET_TTL_S", 0.8)
+    srv = FakeResponses([])
+    httpd = _serve_page(tmp_path, srv, chrome_page)
+    hub = httpd.RequestHandlerClass.hub
+    try:
+        sid = hub.create(tmp_path).dir.name
+        chrome_page.eval(f"void openSession({sid!r})")
+        chrome_page.wait_for(f"view.session === {sid!r} && Boolean(view.assetTicket)")
+        first = chrome_page.eval("view.assetTicket")
+        chrome_page.wait_for(f"view.assetTicket && view.assetTicket !== {json.dumps(first)}", timeout=10)
+        assert chrome_page.eval("view.assetTicket") != first
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
         tmp_path, isolated_home, chrome_page, monkeypatch):
     monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])

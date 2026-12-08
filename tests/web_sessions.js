@@ -15,7 +15,7 @@ function browser(render = false) {
   const node = { focus() {}, classList };
   const context = vm.createContext({
     view, input, console, setTimeout, clearTimeout, window: {freehandAuthHeaders: () => ({})},
-    authURL: (path) => `${path}?ticket=test-ticket`,
+    authURL: (path) => `${path}?ticket=test-ticket`, scheduleAssetTicket() {},
     localStorage: { getItem() { return null; }, setItem() {} },
     $: (id) => id === "input" ? input : node,
     api(url) {

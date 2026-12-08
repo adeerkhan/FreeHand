@@ -90,6 +90,7 @@ const view = {
   editing: null, popupItems: [], popupAt: 0, popupPick: null, drawer: null,
   userMessages: new Set(), sending: false, diag: [], sent: [], files: [], commands: [], projectsShown: 0,
   busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(), assetTicket: "",
+  assetTimer: null,
 };
 // What only this browser needs to remember (which projects are folded): gone in a private window, and that is fine.
 const recall = (key, fallback) => {
@@ -133,6 +134,23 @@ const withTicket = (path, ticket) => `${path}${path.includes("?") ? "&" : "?"}ti
 const authURL = (path) => {
   if (!view.assetTicket) throw new Error("This conversation has no asset ticket; reopen it.");
   return withTicket(path, view.assetTicket);
+};
+const scheduleAssetTicket = (id, expiresIn) => {
+  clearTimeout(view.assetTimer);
+  view.assetTimer = null;
+  if (!(Number(expiresIn) > 0)) return;
+  view.assetTimer = setTimeout(() => { if (view.session === id) void refreshAssetTicket(id); },
+                               Math.max(250, Number(expiresIn) * 500));
+};
+const refreshAssetTicket = async (id) => {
+  try {
+    const data = await api(`/api/ticket?scope=${encodeURIComponent(`/api/sessions/${id}/`)}`);
+    if (view.session !== id) return;
+    view.assetTicket = data.ticket;
+    scheduleAssetTicket(id, data.expires_in);
+  } catch {
+    if (view.session === id) view.assetTimer = setTimeout(() => { void refreshAssetTicket(id); }, 30000);
+  }
 };
 const exportSession = async (id, format = "") => {
   try {
@@ -3337,6 +3355,9 @@ let sessionReady = null;
 
 function stopListening() {
   sessionLoad += 1;                                  // even two loads of the same session can finish out of order
+  clearTimeout(view.assetTimer);
+  view.assetTimer = null;
+  view.assetTicket = "";
   notice("");
   if (dialog.open && dialog.classList.contains("rewind-dialog")) dialogResolve?.(null);
   view.reconnecting = false;
@@ -3458,6 +3479,7 @@ async function openSession(id, carry = false) {
   if (!current()) return false;
   if (!data.asset_ticket) throw new Error("This page is from a server that does not issue session tickets; reload it.");
   view.assetTicket = String(data.asset_ticket);
+  scheduleAssetTicket(id, data.asset_ticket_expires_in);
   if (view.session !== id) {
     closeDrawer();
     if (carry) {

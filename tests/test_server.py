@@ -243,19 +243,52 @@ def test_model_icons_are_public_but_static_files_still_check_the_host(client):
         assert refused.value.code == 403
 
 
-def test_a_short_lived_ticket_authorizes_one_session_path(client):
+def test_a_short_lived_ticket_authorizes_only_asset_routes(client):
     session.set_trust(client.hub.cwd, True)
+    (client.hub.cwd / "dot.png").write_bytes(
+        base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
     status, made = client.request("/api/sessions", {})
     assert status == 200
     sid = made["id"]
     status, data = client.request(f"/api/sessions/{sid}")
     assert status == 200
     ticket = data["asset_ticket"]
-    with urllib.request.urlopen(f"{client.base}/api/sessions/{sid}/context?ticket={ticket}", timeout=20) as resp:
-        assert resp.status == 200
+    assert data["asset_ticket_expires_in"] > 0
+    with urllib.request.urlopen(f"{client.base}/api/sessions/{sid}/file?path=dot.png&ticket={ticket}",
+                                timeout=20) as resp:
+        assert resp.status == 200 and resp.read().startswith(b"\x89PNG")
+    for path in (f"/api/sessions/{sid}/context", f"/api/sessions/{sid}/export", "/api/state"):
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{client.base}{path}?ticket={ticket}", timeout=20)
+        assert refused.value.code == 403
+    body = json.dumps({"trusted": True}).encode()
+    request = urllib.request.Request(f"{client.base}/api/trust?ticket={ticket}", data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as refused:
-        urllib.request.urlopen(f"{client.base}/api/state?ticket={ticket}", timeout=20)
+        urllib.request.urlopen(request, timeout=20)
     assert refused.value.code == 403
+
+
+def test_a_ticket_expires_and_a_new_one_works(client, monkeypatch):
+    session.set_trust(client.hub.cwd, True)
+    (client.hub.cwd / "dot.png").write_bytes(
+        base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+    status, made = client.request("/api/sessions", {})
+    assert status == 200
+    sid = made["id"]
+    status, data = client.request(f"/api/sessions/{sid}")
+    ticket = data["asset_ticket"]
+    now = [time.time()]
+    monkeypatch.setattr(server.time, "time", lambda: now[0])
+    now[0] += server.TICKET_TTL_S + 1
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(f"{client.base}/api/sessions/{sid}/file?path=dot.png&ticket={ticket}", timeout=20)
+    assert refused.value.code == 403
+    status, fresh = client.request(f"/api/ticket?scope={urllib.parse.quote(f'/api/sessions/{sid}/', safe='')}")
+    assert status == 200 and fresh["ticket"] and fresh["expires_in"] > 0
+    with urllib.request.urlopen(f"{client.base}/api/sessions/{sid}/file?path=dot.png&ticket={fresh['ticket']}",
+                                timeout=20) as resp:
+        assert resp.status == 200
 
 
 def test_two_servers_keep_their_tokens_separate(tmp_path):

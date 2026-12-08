@@ -62,6 +62,7 @@ def themed(page: bytes) -> bytes:
 
 PING_S = 15.0                  # a comment line this often keeps an idle event stream open through proxies and sleeps
 TICKET_TTL_S = 1800.0          # a short-lived, path-scoped ticket for URLs that cannot carry an Authorization header
+TICKET_ROUTES = frozenset({"images", "queued-images", "file", "pdf", "events"})
 BODY_MAX = 64_000_000          # a message may carry a few images
 IMAGE_MAX = 4_000_000          # what the terminal interface accepts for one image
 FILES_MAX = 20000              # files looked through for an @ mention
@@ -263,7 +264,12 @@ class Hub:
                 self.tickets.pop(ticket, None)
                 return False
             scope = item[0]
-        return path == scope or (scope.endswith("/") and path.startswith(scope))
+        if scope == "/api/workbench/bootstrap.js":
+            return path == scope
+        if scope.startswith("/api/sessions/") and scope.endswith("/") and path.startswith(scope):
+            # A ticket that ends up in a copied image URL must not read the whole session.
+            return path[len(scope):].split("/", 1)[0] in TICKET_ROUTES
+        return False
 
     def busy(self) -> bool:
         with self.lock:
@@ -880,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (scope == "/api/workbench/bootstrap.js"
                     or re.fullmatch(r"/api/sessions/[A-Za-z0-9_.-]+/", scope)):
                 raise ApiError(400, "That scope cannot receive a ticket.")
-            self.json({"ticket": hub.issue_ticket(scope)})
+            self.json({"ticket": hub.issue_ticket(scope), "expires_in": TICKET_TTL_S})
         elif parts == ["api", "workbench", "bootstrap.js"]:
             values = json.dumps(workbench.workbench_state.read(), ensure_ascii=True).replace("<", "\\u003c")
             self.reply(200, ("window.freehandSavedState=" + values + ";").encode(), "text/javascript; charset=utf-8")
@@ -946,7 +952,8 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = hub.controller(parts[2])
             self.json({"state": c.state(), "history": history(c.dir),
-                       "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/")})
+                       "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
+                       "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
             if not PICTURE.fullmatch(parts[4]):
                 raise ApiError(404, "No such image.")
