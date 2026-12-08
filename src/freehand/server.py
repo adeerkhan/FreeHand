@@ -248,12 +248,16 @@ class Hub:
         self.html_previews = HTMLPreviews()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
 
-    def issue_ticket(self, scope: str) -> str:
-        """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token."""
-        ticket = secrets.token_urlsafe(24)
+    def issue_ticket(self, scope: str, held: str = "") -> str:
+        """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.
+
+        *held* is the ticket the page already has for this scope. While it is still good it is given more time
+        rather than replaced, so the URLs the page built with it (an image not loaded yet, the event stream when it
+        reconnects) stay good for as long as the page is open, and run out once it stops asking."""
         with self.lock:
             now = time.time()
             self.tickets = {value: item for value, item in self.tickets.items() if item[1] > now}
+            ticket = held if held and self.tickets.get(held, ("", 0.0))[0] == scope else secrets.token_urlsafe(24)
             self.tickets[ticket] = (scope, now + TICKET_TTL_S)
         return ticket
 
@@ -886,7 +890,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (scope == "/api/workbench/bootstrap.js"
                     or re.fullmatch(r"/api/sessions/[A-Za-z0-9_.-]+/", scope)):
                 raise ApiError(400, "That scope cannot receive a ticket.")
-            self.json({"ticket": hub.issue_ticket(scope), "expires_in": TICKET_TTL_S})
+            self.json({"ticket": hub.issue_ticket(scope, str(query.get("held") or "")), "expires_in": TICKET_TTL_S})
         elif parts == ["api", "workbench", "bootstrap.js"]:
             values = json.dumps(workbench.workbench_state.read(), ensure_ascii=True).replace("<", "\\u003c")
             self.reply(200, ("window.freehandSavedState=" + values + ";").encode(), "text/javascript; charset=utf-8")

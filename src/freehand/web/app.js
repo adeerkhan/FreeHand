@@ -142,14 +142,22 @@ const scheduleAssetTicket = (id, expiresIn) => {
   view.assetTimer = setTimeout(() => { if (view.session === id) void refreshAssetTicket(id); },
                                Math.max(250, Number(expiresIn) * 500));
 };
+// The ticket the page holds is given more time, not replaced: the URLs already built with it (an image not loaded
+// yet, the event stream when it reconnects) carry it, and a new one would leave them refused once the old ran out.
 const refreshAssetTicket = async (id) => {
+  const held = view.assetTicket, load = sessionLoad;
+  const current = () => view.session === id && load === sessionLoad;
   try {
-    const data = await api(`/api/ticket?scope=${encodeURIComponent(`/api/sessions/${id}/`)}`);
-    if (view.session !== id) return;
+    const scope = encodeURIComponent(`/api/sessions/${id}/`);
+    const data = await api(`/api/ticket?scope=${scope}&held=${encodeURIComponent(held)}`);
+    if (!current()) return;
     view.assetTicket = data.ticket;
     scheduleAssetTicket(id, data.expires_in);
+    // It had run out all the same (the computer slept past it): what the page built with it is refused now, so
+    // the session is loaded again, as it is after a lost connection.
+    if (data.ticket !== held) guard(openSession)(id);
   } catch {
-    if (view.session === id) view.assetTimer = setTimeout(() => { void refreshAssetTicket(id); }, 30000);
+    if (current()) view.assetTimer = setTimeout(() => { void refreshAssetTicket(id); }, 30000);
   }
 };
 const exportSession = async (id, format = "") => {

@@ -291,6 +291,46 @@ def test_a_ticket_expires_and_a_new_one_works(client, monkeypatch):
         assert resp.status == 200
 
 
+def test_a_held_ticket_is_given_more_time_only_while_it_is_good(client, monkeypatch):
+    session.set_trust(client.hub.cwd, True)
+    (client.hub.cwd / "dot.png").write_bytes(
+        base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA"
+                         "60e6kgAAAABJRU5ErkJggg=="))
+    sid, other = (client.request("/api/sessions", {})[1]["id"] for _ in range(2))
+    ticket = client.request(f"/api/sessions/{sid}")[1]["asset_ticket"]
+
+    def renew(session_id):
+        scope = urllib.parse.quote(f"/api/sessions/{session_id}/", safe="")
+        return client.request(f"/api/ticket?scope={scope}&held={ticket}")[1]["ticket"]
+
+    def status(session_id):
+        try:
+            with urllib.request.urlopen(f"{client.base}/api/sessions/{session_id}/file?path=dot.png&ticket={ticket}",
+                                        timeout=20) as resp:
+                return resp.status
+        except urllib.error.HTTPError as err:
+            return err.code
+
+    now = [time.time()]
+    monkeypatch.setattr(server.time, "time", lambda: now[0])
+    # The page asks again at half the lifetime. What it built with the ticket (an image not loaded yet, the event
+    # stream when it reconnects) carries that ticket, so it has to outlive the first lifetime.
+    for _ in range(3):
+        now[0] += server.TICKET_TTL_S * 0.6
+        assert renew(sid) == ticket
+        assert status(sid) == 200
+    # Only the page can ask: a ticket (from a copied image URL, say) cannot keep itself alive.
+    scope = urllib.parse.quote(f"/api/sessions/{sid}/", safe="")
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(f"{client.base}/api/ticket?scope={scope}&held={ticket}&ticket={ticket}", timeout=20)
+    assert refused.value.code == 403
+    assert renew(other) != ticket and status(other) == 403        # nor is it carried over to another session
+    assert status(sid) == 200
+    now[0] += server.TICKET_TTL_S + 1                             # the page is gone, or the computer slept
+    assert status(sid) == 403
+    assert renew(sid) != ticket and status(sid) == 403
+
+
 def test_two_servers_keep_their_tokens_separate(tmp_path):
     first, second = Client(tmp_path / "one"), Client(tmp_path / "two")
     try:
