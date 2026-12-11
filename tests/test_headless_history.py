@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
 from rich.console import Console
 
 from fakes import FakeResponses, make_session, say
@@ -33,6 +34,18 @@ def test_the_first_headless_turn_is_journaled_and_recorded(tmp_path):
         assert (h / "snapshots.json").is_file()
     finally:
         srv.close()
+
+
+def test_a_headless_turn_refused_as_busy_leaves_no_message_record(tmp_path):
+    from freehand.runtime.agent import Agent
+    from rich.console import Console
+    import io
+    h = make_session(tmp_path, "http://127.0.0.1:1")
+    holder = Agent(h)
+    with holder._session_lock():
+        with pytest.raises(Exception, match="already running"):
+            ui.run_headless(h, console=Console(file=io.StringIO()), message="not this one")
+    assert not (h / "messages.json").exists()
 
 
 def test_a_resumed_headless_turn_gets_its_own_record(tmp_path):
