@@ -36,15 +36,16 @@ def test_the_first_headless_turn_is_journaled_and_recorded(tmp_path):
         srv.close()
 
 
-def test_a_headless_turn_refused_as_busy_leaves_no_message_record(tmp_path):
+@pytest.mark.parametrize("message", [None, "not this one"])
+def test_a_headless_turn_refused_as_busy_leaves_no_message_record(tmp_path, message):
     from freehand.runtime.agent import Agent
-    from rich.console import Console
-    import io
     h = make_session(tmp_path, "http://127.0.0.1:1")
     holder = Agent(h)
     with holder._session_lock():
-        with pytest.raises(Exception, match="already running"):
-            ui.run_headless(h, console=Console(file=io.StringIO()), message="not this one")
+        output = io.StringIO()
+        assert ui.run_headless(h, console=Console(file=output), message=message) == (2, "")
+        assert "already running" in output.getvalue()
+    assert not (h / "snapshots.json").exists()
     assert not (h / "messages.json").exists()
 
 
